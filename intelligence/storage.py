@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS plans(candidate INTEGER NOT NULL, trigger INTEGER NOT
 CREATE INDEX IF NOT EXISTS plans_due ON plans(target,state);
 CREATE TABLE IF NOT EXISTS decisions(target INTEGER PRIMARY KEY, candidate INTEGER,
  reason TEXT NOT NULL, hit INTEGER);
+CREATE TABLE IF NOT EXISTS telegram_outbox(target INTEGER PRIMARY KEY, candidate INTEGER NOT NULL,
+ trigger INTEGER NOT NULL, feature TEXT NOT NULL, chat_id INTEGER NOT NULL, state TEXT NOT NULL,
+ created INTEGER NOT NULL, message_id INTEGER, result TEXT NOT NULL DEFAULT 'pending',
+ result_revision INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS telegram_outbox_state ON telegram_outbox(state,chat_id,target);
 CREATE TABLE IF NOT EXISTS revision_log(id INTEGER PRIMARY KEY, seq INTEGER, old TEXT, new TEXT, stamp INTEGER);
 """
 

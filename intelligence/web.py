@@ -15,6 +15,9 @@ def snapshot(db_path):
         r=meta(db,"report",{})
         r["heartbeat"]=meta(db,"heartbeat")
         r["source"]=meta(db,"source_status","waiting_for_source")
+        r["forecast_delivery"]=dict(status=meta(db,"forecast_status","disabled"),
+            counts={state:n for state,n in db.execute("SELECT state,count(*) FROM telegram_outbox GROUP BY state")},
+            results={res:n for res,n in db.execute("SELECT result,count(*) FROM telegram_outbox WHERE state='sent' GROUP BY result")})
         return r
 
 def authorized(header):
@@ -37,6 +40,9 @@ def page(r):
             "telegram_conflict":"Telegram: конфликт 409, сбор остановлен до перезапуска",
             "telegram_shared_token":"Telegram: совпадает с токеном публикации",
             "sqlite_readonly":"Импорт SQLite","jsonl_readonly":"Импорт JSONL","disabled":"Отключена"}.get(r.get("source"),"Проверить источник")
+    delivery=r.get("forecast_delivery",{})
+    delivery_status={"disabled":"Не настроен","waiting_for_source":"Ожидает источник","same_channel":"Каналы совпадают; публикация заблокирована",
+        "channel_unverified":"Канал не подтверждён","ready":"Канал проверен","delivery_error":"Ошибка отправки","edit_error":"Ошибка обновления результата"}.get(delivery.get("status"),"Не настроен")
     def table(headers,lines):
         return "<table><thead><tr>"+"".join("<th>"+esc(x)+"</th>" for x in headers)+"</tr></thead><tbody>"+"".join("<tr>"+"".join("<td>"+esc(x)+"</td>" for x in line)+"</tr>" for line in lines)+"</tbody></table>"
     base_rows=[[b["name"],b["settled"],pct(b["hits"],b["settled"]),pct(b["random_hits"],b["settled"]),*b["steps"],b["closed_loss"],b["series_gap"],b["pending"]] for b in baseline]
@@ -57,7 +63,8 @@ def page(r):
     <section><h2>Исследование</h2><p class="muted">Лучшие исторические наблюдения не являются доказанными закономерностями.</p><div class="scroll">{table(["№","Направление","n","Попадания","База","Разница"],top)}</div></section>
     <section><h2>Независимая проверка</h2><div class="scroll">{table(["Версия","Статус","Прогресс","Д0","Причина"],candidates)}</div>{'<p class="muted">Пока кандидатов нет.</p>' if not candidates else ''}</section>
     <section><h2>Данные по игровым суткам</h2><div class="scroll">{table(["День МСК","Раздач","Первый номер","Последний номер"],days)}</div></section>
-    <section><h2>Контроль качества</h2><div class="scroll">{table(["Причина","Количество"],reviews)}</div><p class="muted">Источник и история изолированы. Публикаций в Telegram нет. Версия {VERSION}.</p></section>
+    <section><h2>Telegram · виртуальные прогнозы</h2><p>{esc(delivery_status)} · отправлено: {delivery.get("counts",{}).get("sent",0)} · совпало: {delivery.get("results",{}).get("hit",0)} · не совпало: {delivery.get("results",{}).get("miss",0)} · ожидает/нет результата: {delivery.get("results",{}).get("pending",0)+delivery.get("results",{}).get("gap",0)}</p><p class="muted">Не подтверждена доставка: {delivery.get("counts",{}).get("uncertain",0)}. Прогнозы только после фиксации гипотезы; при отсутствии кандидатов сообщений нет.</p></section>
+    <section><h2>Контроль качества</h2><div class="scroll">{table(["Причина","Количество"],reviews)}</div><p class="muted">Источник и история изолированы. Публикация только в явно настроенный отдельный канал. Версия {VERSION}.</p></section>
     <footer>Обновление страницы каждые 60 секунд · Только виртуальное наблюдение</footer></main></body></html>'''
 
 def handle(path,header,db_path):

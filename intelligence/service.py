@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from . import VERSION
+from . import telegram
 from .models import walk
 from .storage import connect,import_sqlite,ingest,parse_channel,meta,put,rows,audit,review,position
 from .research import baseline,screen,freeze,validate,live_event,candidates_report,MIN_HISTORY,REVIEW_EVERY
@@ -110,6 +111,10 @@ def worker(path,stop):
     if not enabled: put(db,"source_status","disabled")
     else: put(db,"source_status",telegram_state)
     db.commit()
+    forecast_channel=os.environ.get("INTELLIGENCE_FORECAST_CHANNEL","").strip()
+    destination=None; last_channel_check=0
+    if not enabled or not forecast_channel:
+        put(db,"forecast_status","disabled");db.commit()
     last_snapshot=0; last_report=0; imported_signature=None
     LOG.info("Laboratory source: archive=%s, telegram=%s", bool(source), bool(token and channel))
     while not stop.is_set():
@@ -146,6 +151,16 @@ def worker(path,stop):
                     put(db,"source_status","telegram_conflict")
                     LOG.warning("Telegram polling stopped: update conflict (409)")
 
+            # Deliver only after the actual source is configured and polling is healthy.
+            if enabled and forecast_channel and token and channel and not telegram_blocked:
+                if destination is None and time.time()-last_channel_check>=60:
+                    last_channel_check=time.time()
+                    destination=telegram.setup(db,token,channel,forecast_channel)
+                if destination is not None:
+                    telegram.deliver(db,token,destination)
+                    telegram.settle(db,token,destination)
+            elif enabled and forecast_channel:
+                put(db,"forecast_status","waiting_for_source")
             put(db,"heartbeat",int(time.time())); db.commit()
             if changed or time.time()-last_report>=60:
                 refresh(db); last_report=time.time()
