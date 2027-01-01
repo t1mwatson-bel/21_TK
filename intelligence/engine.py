@@ -1,9 +1,7 @@
 """Deterministic, forward-only baccarat experiment engine. No network or betting."""
-import hashlib
 import json
 import re
 import sqlite3
-from collections import Counter
 from pathlib import Path
 
 SUITS = "♠♣♦♥"
@@ -49,7 +47,7 @@ def normalize(row):
     n=int(row["number"])
     if not 1<=n<=1440:
         raise ValueError("invalid game number")
-    if not row.get("source_id") or not day:
+    if not row.get("source_id") or day in ("", "None"):
         raise ValueError("missing source identity")
     ps,bs=score(p),score(b)
     return dict(seq=int(row["seq"]),game_day=day,number=n,
@@ -87,6 +85,14 @@ def ingest(db,row):
     """Require caller-supplied absolute chronological seq. Results never shift missing targets."""
     r=normalize(row)
     existing=db.execute("SELECT source_id,player,banker FROM rounds WHERE seq=?",(r["seq"],)).fetchone()
+    other=db.execute("SELECT seq FROM rounds WHERE source_id=?",(r["source_id"],)).fetchone()
+    if other and other[0]!=r["seq"]:
+        increment(db,"duplicate_source_id")
+        return "duplicate_source_id"
+    other=db.execute("SELECT seq FROM rounds WHERE game_day=? AND number=?",(r["game_day"],r["number"])).fetchone()
+    if other and other[0]!=r["seq"]:
+        increment(db,"duplicate_day_number")
+        return "duplicate_day_number"
     if existing:
         if existing==(r["source_id"],r["player"],r["banker"]):
             increment(db,"duplicate")
@@ -131,8 +137,13 @@ def ingest(db,row):
                     parse_hand(t["banker"])[0][0]=="6")) and anomaly(t):
                     increment(db,"excluded_trigger")
                     continue
-                db.execute("INSERT OR IGNORE INTO signals(source_seq,strategy,suit,target_seq) VALUES(?,?,?,?)",
-                           (source,name,suit,source+offset))
+                target=source+offset
+                saved=db.execute("SELECT player FROM rounds WHERE seq=?",(target,)).fetchone()
+                if saved:
+                    hit=int(suit in {s for _,s in parse_hand(saved[0])})
+                    db.execute("INSERT OR IGNORE INTO signals(source_seq,strategy,suit,target_seq,state,hit) VALUES(?,?,?,?,?,?)",(source,name,suit,target,"settled",hit))
+                else:
+                    db.execute("INSERT OR IGNORE INTO signals(source_seq,strategy,suit,target_seq) VALUES(?,?,?,?)",(source,name,suit,target))
     return "ok"
 
 
