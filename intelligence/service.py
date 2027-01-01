@@ -1,0 +1,151 @@
+"""One independent worker, persistent data, optional read-only Telegram channel listener."""
+import argparse
+import collections
+import fcntl
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from . import VERSION
+from .models import walk
+from .storage import connect,import_sqlite,ingest,parse_channel,meta,put,rows,audit,review,position
+from .research import baseline,screen,freeze,validate,live_event,candidates_report,MIN_HISTORY,REVIEW_EVERY
+
+LOG=logging.getLogger("intelligence")
+DATA=Path(os.environ.get("INTELLIGENCE_DATA_DIR","/app/data/intelligence"))
+DB=DATA/"intelligence.sqlite3"
+POSITIONS=os.environ.get("INTELLIGENCE_POSITION_ORDER_VERIFIED","0")=="1"
+
+def refresh(db,force=False):
+    history=rows(db); a=audit(db)
+    if not history:
+        put(db,"report",dict(version=VERSION,data=a,baseline=[],research={},candidates=[],price_coverage=0,roi=None))
+        db.commit()
+        return
+    old=meta(db,"report",{})
+    scan=old.get("research",{})
+    last=meta(db,"scan_count",0)
+    # Score frozen candidates before discovering new ones.
+    validate(db,history,POSITIONS)
+    if force or not scan or len(history)-last>=REVIEW_EVERY:
+        begun=time.monotonic()
+        scan=screen(history,POSITIONS)
+        scan["seconds"]=round(time.monotonic()-begun,3)
+        scan["as_of"]=history[-1]["seq"]
+        # Never pass reported card positions as verified ones.
+        freeze(db,scan,history,POSITIONS)
+        put(db,"scan_count",len(history))
+    # Position-dependent reproductions explicitly marked experimental.
+    put(db,"report",dict(version=VERSION,data=a,updated=int(time.time()),baseline=baseline(history,True),
+        positions_verified=POSITIONS,research=scan,candidates=candidates_report(db),models=walk(history),
+        minimum_history=MIN_HISTORY,price_coverage=0,roi=None,virtual_only=True,
+        price_fixture=dict(observations=113,visibly_labeled=85,unverified=28,eligible=0),
+        source=meta(db,"source_status","waiting"),priority_count=sum(c["status"]=="confirmed" for c in candidates_report(db)),
+        note="Позиционные базовые правила — только аудит исходного порядка сообщений. Нет проверенной линии."
+        ))
+    db.commit()
+
+def poll(db,token,channel):
+    """Dedicated bot token; only getUpdates. Never send or edit any message."""
+    offset=meta(db,"telegram_offset",0)
+    params=urllib.parse.urlencode(dict(offset=offset,timeout=20,allowed_updates=json.dumps(["channel_post","edited_channel_post"])))
+    url="https://api.telegram.org/bot"+token+"/getUpdates?"+params
+    with urllib.request.urlopen(url,timeout=30) as f:
+        answer=json.load(f)
+    if not answer.get("ok"): raise RuntimeError("source_error")
+    changed=0
+    for update in answer["result"]:
+        msg=update.get("channel_post") or update.get("edited_channel_post") or {}
+        chat=msg.get("chat",{})
+        if str(chat.get("id"))==channel or (channel.startswith("@") and "@"+str(chat.get("username","")).lower()==channel.lower()):
+            text=msg.get("text") or msg.get("caption") or ""
+            try:
+                row=parse_channel(text,msg.get("date"))
+                status=ingest(db,row,source="telegram")
+                changed+=status=="ok"
+                if status=="ok": live_event(db,position(row["number"],row["stamp"])[0],POSITIONS)
+            except (ValueError,TypeError):
+                if "#N" in text: review(db,"pending_or_invalid",dict(message_id=msg.get("message_id"),text=text))
+        put(db,"telegram_offset",max(offset,update["update_id"]+1))
+        offset=max(offset,update["update_id"]+1)
+    put(db,"source_status","telegram_connected")
+    put(db,"heartbeat",int(time.time()))
+    db.commit()
+    return changed
+
+def worker(path,stop):
+    db=connect(path)
+    token=os.environ.get("INTELLIGENCE_SOURCE_BOT_TOKEN","").strip()
+    channel=os.environ.get("INTELLIGENCE_SOURCE_CHANNEL","").strip()
+    # Do not allow obvious reuse of an already configured publishing bot token.
+    if token and token in (os.environ.get("BOT_TOKEN"),os.environ.get("BOT_TOKEN_PROGNOZ")):
+        token=""; put(db,"source_status","dedicated_token_required")
+    source=os.environ.get("INTELLIGENCE_SOURCE_SQLITE","").strip()
+    jsonl=os.environ.get("INTELLIGENCE_SOURCE_JSONL","").strip()
+    enabled=os.environ.get("INTELLIGENCE_ENABLED","1")=="1"
+    if not enabled: put(db,"source_status","disabled")
+    elif not ((token and channel) or source or jsonl): put(db,"source_status","waiting_for_source")
+    db.commit()
+    last_snapshot=0; last_report=0
+    while not stop.is_set():
+        changed=0
+        try:
+            if enabled and source and time.time()-last_snapshot>=60:
+                changed+=import_sqlite(db,source)
+                last_snapshot=time.time(); put(db,"source_status","sqlite_readonly")
+            if enabled and jsonl and time.time()-last_snapshot>=60:
+                # The input must be an append-only, trusted finalized event file.
+                with open(jsonl,encoding="utf-8") as f:
+                    for line in f:
+                        if line.strip():
+                            changed+=ingest(db,json.loads(line),source="archive")=="ok"
+                last_snapshot=time.time();put(db,"source_status","jsonl_readonly")
+            if enabled and token and channel: changed+=poll(db,token,channel)
+            put(db,"heartbeat",int(time.time())); db.commit()
+            if changed or time.time()-last_report>=60:
+                refresh(db); last_report=time.time()
+            if not (enabled and token and channel): stop.wait(10)
+        except Exception as e:
+            db.rollback()
+            # Do not log request URLs/tokens or personal message bodies.
+            LOG.warning("Worker error: %s",type(e).__name__)
+            put(db,"source_status","source_error:"+type(e).__name__)
+            put(db,"heartbeat",int(time.time())); db.commit()
+            stop.wait(15)
+    db.close()
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--db",type=Path,default=DB)
+    sub=parser.add_subparsers(dest="command")
+    imp=sub.add_parser("import-sqlite");imp.add_argument("source",type=Path)
+    sub.add_parser("report")
+    sub.add_parser("scan")
+    sub.add_parser("serve")
+    args=parser.parse_args()
+    logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
+    args.db.parent.mkdir(parents=True,exist_ok=True)
+    if args.command not in ("serve",None):
+        with connect(args.db) as db:
+            if args.command=="import-sqlite": print("imported",import_sqlite(db,args.source))
+            if args.command in ("import-sqlite","scan"): refresh(db,True)
+            print(json.dumps(meta(db,"report",{}),ensure_ascii=False,indent=2))
+        return
+    lock=open(args.db.parent/"worker.lock","a")
+    try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError: raise SystemExit("Another intelligence instance is active")
+    with connect(args.db) as db:
+        if not meta(db,"report"): refresh(db)
+    stop=threading.Event()
+    thread=threading.Thread(target=worker,args=(args.db,stop),daemon=True);thread.start()
+    try:
+        from .web import serve
+        serve(args.db,int(os.environ.get("PORT","3000")))
+    finally: stop.set();thread.join(timeout=35);lock.close()
+
+if __name__=="__main__": main()
