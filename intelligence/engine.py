@@ -147,6 +147,15 @@ def ingest(db,row):
     return "ok"
 
 
+def close_batch(db):
+    """Explicitly close incomplete targets after all available finalized rounds are imported."""
+    last=db.execute("SELECT max(seq) FROM rounds").fetchone()[0]
+    if last is None:
+        return
+    with db:
+        db.execute("UPDATE signals SET state=? WHERE state=? AND target_seq<=?",("gap","pending",last))
+
+
 def initialize(db):
     db.executescript(SCHEMA)
 
