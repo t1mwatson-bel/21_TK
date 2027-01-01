@@ -79,6 +79,7 @@ class Lab(unittest.TestCase):
         put(self.db,"report",{});self.db.commit()
         with patch.dict(os.environ,{"INTELLIGENCE_WEB_PASSWORD":""}):
             self.assertEqual(handle("/","",self.path)[0],401)
+            self.assertIn("INTELLIGENCE_WEB_PASSWORD",handle("/","",self.path)[2])
             self.assertEqual(handle("/health","",self.path)[0],200)
         with patch.dict(os.environ,{"INTELLIGENCE_WEB_PASSWORD":"testpassword12","INTELLIGENCE_WEB_USER":"admin"}):
             token=base64.b64encode(b"admin:testpassword12").decode()
@@ -114,7 +115,11 @@ class Lab(unittest.TestCase):
             self.assertEqual(poll(self.db,"test-token","-100999"),0)
             self.assertEqual(meta(self.db,"source_status"),"telegram_waiting")
         with patch("intelligence.service.urllib.request.urlopen",return_value=response([{"update_id":43,"channel_post":msg}])):
-            self.assertEqual(poll(self.db,"test-token","-100123"),1)
+            with self.assertLogs("intelligence",level="INFO") as logs:
+                self.assertEqual(poll(self.db,"test-token","-100123"),1)
+            self.assertIn("Telegram accepted: +1",logs.output[0])
+            self.assertIn("#N856",logs.output[0])
+            self.assertNotIn("test-token",logs.output[0])
             self.assertEqual(meta(self.db,"source_status"),"telegram_connected")
     def test_telegram_conflict_stops_polling(self):
         import urllib.error

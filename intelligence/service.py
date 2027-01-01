@@ -77,18 +77,28 @@ def poll(db,token,channel):
     if not answer.get("ok"): raise RuntimeError("source_error")
     changed=0
     received=False
+    matched=duplicates=rejected=0
+    last_round=None
     for update in answer["result"]:
         msg=update.get("channel_post") or update.get("edited_channel_post") or {}
         chat=msg.get("chat",{})
         if str(chat.get("id"))==channel or (channel.startswith("@") and "@"+str(chat.get("username","")).lower()==channel.lower()):
+            matched+=1
             text=msg.get("text") or msg.get("caption") or ""
             try:
                 row=parse_channel(text,msg.get("date"))
-                received=True
                 status=ingest(db,row,source="telegram")
-                changed+=status=="ok"
-                if status=="ok": live_event(db,position(row["number"],row["stamp"])[0],POSITIONS)
+                if status in ("ok","duplicate"):
+                    received=True
+                    if status=="ok":
+                        changed+=1
+                        seq,day=position(row["number"],row["stamp"])
+                        last_round=(day,row["number"])
+                        live_event(db,seq,POSITIONS)
+                    else:duplicates+=1
+                else:rejected+=1
             except (ValueError,TypeError):
+                rejected+=1
                 if "#N" in text: review(db,"pending_or_invalid",dict(message_id=msg.get("message_id"),text=text))
         put(db,"telegram_offset",max(offset,update["update_id"]+1))
         offset=max(offset,update["update_id"]+1)
@@ -97,6 +107,11 @@ def poll(db,token,channel):
     put(db,"source_status","telegram_connected" if last and time.time()-last<180 else "telegram_waiting")
     put(db,"heartbeat",int(time.time()))
     db.commit()
+    if changed:
+        counts=dict(db.execute("SELECT source,count(*) FROM events GROUP BY source"))
+        LOG.info("Telegram accepted: +%d | last=%s #N%d | total=%d | live=%d",changed,last_round[0],last_round[1],sum(counts.values()),counts.get("telegram",0))
+    if rejected:
+        LOG.info("Telegram source: matched=%d, duplicates=%d, rejected=%d",matched,duplicates,rejected)
     return changed
 
 def worker(path,stop):
@@ -116,7 +131,11 @@ def worker(path,stop):
     if not enabled or not forecast_channel:
         put(db,"forecast_status","disabled");db.commit()
     last_snapshot=0; last_report=0; imported_signature=None
-    LOG.info("Laboratory source: archive=%s, telegram=%s", bool(source), bool(token and channel))
+    LOG.info("Laboratory source: archive=%s, telegram=%s, forecast_channel=%s", bool(source), bool(token and channel),bool(forecast_channel))
+    LOG.info("Web access: %s", "password configured" if len(os.environ.get("INTELLIGENCE_WEB_PASSWORD",""))>=12 else "password missing or shorter than 12 characters")
+    counts=dict(db.execute("SELECT source,count(*) FROM events GROUP BY source"))
+    LOG.info("Stored rounds: total=%d, telegram=%d, archive=%d",sum(counts.values()),counts.get("telegram",0),counts.get("archive",0))
+    last_status_log=0
     while not stop.is_set():
         changed=0
         try:
@@ -162,6 +181,11 @@ def worker(path,stop):
             elif enabled and forecast_channel:
                 put(db,"forecast_status","waiting_for_source")
             put(db,"heartbeat",int(time.time())); db.commit()
+            if time.time()-last_status_log>=120:
+                counts=dict(db.execute("SELECT source,count(*) FROM events GROUP BY source"))
+                LOG.info("Status: source=%s, forecast=%s, total=%d, telegram=%d",
+                    meta(db,"source_status","waiting"),meta(db,"forecast_status","disabled"),sum(counts.values()),counts.get("telegram",0))
+                last_status_log=time.time()
             if changed or time.time()-last_report>=60:
                 refresh(db); last_report=time.time()
             if not (enabled and token and channel) or telegram_blocked: stop.wait(10)

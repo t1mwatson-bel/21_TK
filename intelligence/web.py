@@ -75,7 +75,11 @@ def handle(path,header,db_path):
             return 200,"application/json",json.dumps({"version":VERSION,"worker_alive":time.time()-hb<180})
         except (sqlite3.Error,OSError):return 503,"application/json",'{"status":"unavailable"}'
     if path not in ("/","/intelligence","/api/report"): return 404,"text/plain","Not found"
-    if not authorized(header):return 401,"text/plain","Private laboratory"
+    if not authorized(header):
+        # Keep all research data private; give the operator a useful setup hint.
+        if len(os.environ.get("INTELLIGENCE_WEB_PASSWORD",""))<12:
+            return 401,"text/plain","Private laboratory. Задайте INTELLIGENCE_WEB_PASSWORD (минимум 12 символов) в настройках BotHost и примените обновление."
+        return 401,"text/plain","Private laboratory. Войдите с логином и паролем, заданным в настройках BotHost."
     try:r=snapshot(db_path)
     except (sqlite3.Error,OSError):return 503,"text/plain","Laboratory starting"
     if path=="/api/report":
