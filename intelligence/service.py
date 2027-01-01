@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from . import VERSION
-from . import telegram
+from . import notifications
 from .models import walk
 from .storage import connect,import_sqlite,ingest,parse_channel,meta,put,rows,audit,review,position
 from .research import baseline,screen,freeze,validate,live_event,candidates_report,MIN_HISTORY,REVIEW_EVERY
@@ -58,7 +58,7 @@ def refresh(db,force=False):
         ))
     db.commit()
 
-def telegram_config():
+def source_config():
     """Use only the system-provided token of this isolated Bot_TK instance."""
     token=os.environ.get("BOT_TOKEN","").strip()
     channel=os.environ.get("INTELLIGENCE_SOURCE_CHANNEL","").strip()
@@ -101,7 +101,7 @@ def poll(db,token,channel):
 
 def worker(path,stop):
     db=connect(path)
-    token,channel,telegram_state=telegram_config()
+    token,channel,telegram_state=source_config()
     telegram_blocked=telegram_state=="telegram_shared_token"
     put(db,"telegram_last_valid",0)
     configured_source=os.environ.get("INTELLIGENCE_SOURCE_SQLITE","").strip()
@@ -155,10 +155,10 @@ def worker(path,stop):
             if enabled and forecast_channel and token and channel and not telegram_blocked:
                 if destination is None and time.time()-last_channel_check>=60:
                     last_channel_check=time.time()
-                    destination=telegram.setup(db,token,channel,forecast_channel)
+                    destination=notifications.setup(db,token,channel,forecast_channel)
                 if destination is not None:
-                    telegram.deliver(db,token,destination)
-                    telegram.settle(db,token,destination)
+                    notifications.deliver(db,token,destination)
+                    notifications.settle(db,token,destination)
             elif enabled and forecast_channel:
                 put(db,"forecast_status","waiting_for_source")
             put(db,"heartbeat",int(time.time())); db.commit()

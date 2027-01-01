@@ -93,13 +93,13 @@ class Lab(unittest.TestCase):
         bad={"tested":1000000,"top":[dict(trigger="player:rank:A",target="banker:suit:♣",offset=5,depth=1000,z=2.5,n=200,rate=.6,baseline=.5)]}
         self.assertEqual(freeze(self.db,bad,h),0)
     def test_host_token_only(self):
-        from intelligence.service import telegram_config
+        from intelligence.service import source_config
         with patch.dict(os.environ,{"BOT_TOKEN":"test-host-token","INTELLIGENCE_SOURCE_BOT_TOKEN":"unused-legacy-token","INTELLIGENCE_SOURCE_CHANNEL":"-100123"},clear=True):
-            self.assertEqual(telegram_config(),("test-host-token","-100123","telegram_waiting"))
+            self.assertEqual(source_config(),("test-host-token","-100123","telegram_waiting"))
         with patch.dict(os.environ,{"INTELLIGENCE_SOURCE_BOT_TOKEN":"unused-legacy-token","INTELLIGENCE_SOURCE_CHANNEL":"-100123"},clear=True):
-            self.assertEqual(telegram_config(),("","-100123","waiting_for_source"))
+            self.assertEqual(source_config(),("","-100123","waiting_for_source"))
         with patch.dict(os.environ,{"BOT_TOKEN":"same","BOT_TOKEN_PROGNOZ":"same","INTELLIGENCE_SOURCE_CHANNEL":"-100123"},clear=True):
-            self.assertEqual(telegram_config(),("","-100123","telegram_shared_token"))
+            self.assertEqual(source_config(),("","-100123","telegram_shared_token"))
     def test_telegram_waits_for_matching_final(self):
         import io
         from intelligence.service import poll

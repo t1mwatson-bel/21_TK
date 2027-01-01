@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from intelligence.storage import connect, ingest, meta
-from intelligence.telegram import setup,deliver,settle,message
+from intelligence.notifications import setup,deliver,settle,message
 
 class Delivery(unittest.TestCase):
     def setUp(self):
@@ -30,16 +30,16 @@ class Delivery(unittest.TestCase):
         self.assertEqual(ingest(self.db,dict(number=number,stamp=target*60,uid="x"+str(target),player=p,banker="4♥3♣"),source="telegram"),"ok")
         self.db.commit()
     def test_same_channel_alias_blocked(self):
-        with patch("intelligence.telegram.api",return_value={"id":self.chat,"type":"channel"}):
+        with patch("intelligence.notifications.api",return_value={"id":self.chat,"type":"channel"}):
             self.assertIsNone(setup(self.db,"test-token","@source",str(self.chat)))
         self.assertEqual(meta(self.db,"forecast_status"),"same_channel")
     def test_no_output_without_config(self):
-        with patch("intelligence.telegram.api") as api:
+        with patch("intelligence.notifications.api") as api:
             self.assertIsNone(setup(self.db,"test-token","-100999",""))
             api.assert_not_called()
     def test_send_once_and_exact_result(self):
         self.plan()
-        with patch("intelligence.telegram.time.time",return_value=self.now),patch("intelligence.telegram.api",return_value={"message_id":51}) as api:
+        with patch("intelligence.notifications.time.time",return_value=self.now),patch("intelligence.notifications.api",return_value={"message_id":51}) as api:
             deliver(self.db,"fake",self.chat)
             deliver(self.db,"fake",self.chat)
             self.assertEqual(api.call_count,1)
@@ -49,7 +49,7 @@ class Delivery(unittest.TestCase):
             self.assertEqual(api.call_args.kwargs["chat_id"],self.chat)
         self.db.close();self.db=connect(self.path)
         self.event(self.target-1)
-        with patch("intelligence.telegram.api",return_value=True) as api:
+        with patch("intelligence.notifications.api",return_value=True) as api:
             settle(self.db,"fake",self.chat);api.assert_not_called()
             self.event(self.target)
             settle(self.db,"fake",self.chat);settle(self.db,"fake",self.chat)
@@ -59,7 +59,7 @@ class Delivery(unittest.TestCase):
             self.assertIn("совпало",api.call_args.kwargs["text"])
     def test_no_duplicate_across_candidates_and_restarts(self):
         self.plan();confirmed=self.plan(cohort="confirmed")
-        with patch("intelligence.telegram.time.time",return_value=self.now),patch("intelligence.telegram.api",return_value={"message_id":1}) as api:
+        with patch("intelligence.notifications.time.time",return_value=self.now),patch("intelligence.notifications.api",return_value={"message_id":1}) as api:
             deliver(self.db,"fake",self.chat);deliver(self.db,"fake",self.chat)
             self.assertEqual(api.call_count,1)
             self.assertEqual(self.db.execute("SELECT candidate FROM telegram_outbox").fetchone()[0],confirmed)
@@ -67,20 +67,20 @@ class Delivery(unittest.TestCase):
         self.plan(target=self.now//60-1,created=self.now-300)
         self.event(self.target)
         self.plan(cohort="confirmed")
-        with patch("intelligence.telegram.time.time",return_value=self.now),patch("intelligence.telegram.api") as api:
+        with patch("intelligence.notifications.time.time",return_value=self.now),patch("intelligence.notifications.api") as api:
             deliver(self.db,"fake",self.chat);api.assert_not_called()
     def test_ambiguous_request_never_retried(self):
         self.plan()
-        with patch("intelligence.telegram.time.time",return_value=self.now),patch("intelligence.telegram.api",side_effect=TimeoutError) as api:
+        with patch("intelligence.notifications.time.time",return_value=self.now),patch("intelligence.notifications.api",side_effect=TimeoutError) as api:
             deliver(self.db,"fake",self.chat);deliver(self.db,"fake",self.chat)
             self.assertEqual(api.call_count,1)
         self.assertEqual(self.db.execute("SELECT state FROM telegram_outbox").fetchone()[0],"uncertain")
     def test_gap_then_exact_final(self):
         self.plan()
-        with patch("intelligence.telegram.time.time",return_value=self.now),patch("intelligence.telegram.api",return_value={"message_id":51}):
+        with patch("intelligence.notifications.time.time",return_value=self.now),patch("intelligence.notifications.api",return_value={"message_id":51}):
             deliver(self.db,"fake",self.chat)
         self.event(self.target+1)
-        with patch("intelligence.telegram.api",return_value=True) as api:
+        with patch("intelligence.notifications.api",return_value=True) as api:
             settle(self.db,"fake",self.chat)
             self.assertIn("отсутствует",api.call_args.kwargs["text"])
             self.event(self.target,p="2♠3♣")
@@ -88,10 +88,10 @@ class Delivery(unittest.TestCase):
             self.assertIn("не совпало",api.call_args.kwargs["text"])
     def test_wrong_destination_never_used_for_old_message(self):
         self.plan()
-        with patch("intelligence.telegram.time.time",return_value=self.now),patch("intelligence.telegram.api",return_value={"message_id":51}):
+        with patch("intelligence.notifications.time.time",return_value=self.now),patch("intelligence.notifications.api",return_value={"message_id":51}):
             deliver(self.db,"fake",self.chat)
         self.event(self.target)
-        with patch("intelligence.telegram.api") as api:
+        with patch("intelligence.notifications.api") as api:
             settle(self.db,"fake",-100000);api.assert_not_called()
 
 if __name__=="__main__":unittest.main()
