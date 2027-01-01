@@ -92,6 +92,42 @@ class Lab(unittest.TestCase):
         h=[dict(seq=i) for i in range(10000)]
         bad={"tested":1000000,"top":[dict(trigger="player:rank:A",target="banker:suit:♣",offset=5,depth=1000,z=2.5,n=200,rate=.6,baseline=.5)]}
         self.assertEqual(freeze(self.db,bad,h),0)
+    def test_host_token_only(self):
+        from intelligence.service import telegram_config
+        with patch.dict(os.environ,{"BOT_TOKEN":"test-host-token","INTELLIGENCE_SOURCE_BOT_TOKEN":"unused-legacy-token","INTELLIGENCE_SOURCE_CHANNEL":"-100123"},clear=True):
+            self.assertEqual(telegram_config(),("test-host-token","-100123","telegram_waiting"))
+        with patch.dict(os.environ,{"INTELLIGENCE_SOURCE_BOT_TOKEN":"unused-legacy-token","INTELLIGENCE_SOURCE_CHANNEL":"-100123"},clear=True):
+            self.assertEqual(telegram_config(),("","-100123","waiting_for_source"))
+        with patch.dict(os.environ,{"BOT_TOKEN":"same","BOT_TOKEN_PROGNOZ":"same","INTELLIGENCE_SOURCE_CHANNEL":"-100123"},clear=True):
+            self.assertEqual(telegram_config(),("","-100123","telegram_shared_token"))
+    def test_telegram_waits_for_matching_final(self):
+        import io
+        from intelligence.service import poll
+        msg={"date":DAY*86400+855*60,"text":"#N856 0 (J♦️Q♣️K♠️) - ✅4 (6♥️8♠️) #П2 #T4 (ID: 783378906)","chat":{"id":-100123}}
+        def response(result):
+            return io.BytesIO(json.dumps({"ok":True,"result":result}).encode())
+        with patch("intelligence.service.urllib.request.urlopen",return_value=response([])) as request:
+            self.assertEqual(poll(self.db,"test-token","-100123"),0)
+            self.assertEqual(meta(self.db,"source_status"),"telegram_waiting")
+            self.assertIn("/getUpdates?",request.call_args.args[0])
+        with patch("intelligence.service.urllib.request.urlopen",return_value=response([{"update_id":42,"channel_post":msg}])):
+            self.assertEqual(poll(self.db,"test-token","-100999"),0)
+            self.assertEqual(meta(self.db,"source_status"),"telegram_waiting")
+        with patch("intelligence.service.urllib.request.urlopen",return_value=response([{"update_id":43,"channel_post":msg}])):
+            self.assertEqual(poll(self.db,"test-token","-100123"),1)
+            self.assertEqual(meta(self.db,"source_status"),"telegram_connected")
+    def test_telegram_conflict_stops_polling(self):
+        import urllib.error
+        from intelligence.service import worker
+        class Stop:
+            waits=0
+            def is_set(self):return self.waits>=2
+            def wait(self,seconds):self.waits+=1
+        with patch.dict(os.environ,{"BOT_TOKEN":"test-host-token","INTELLIGENCE_SOURCE_CHANNEL":"-100123"},clear=True):
+            with patch("intelligence.service.archive_source",return_value=None),patch("intelligence.service.poll",side_effect=urllib.error.HTTPError("https://example.invalid",409,"conflict",{},None)) as call:
+                worker(self.path,Stop())
+                self.assertEqual(call.call_count,1)
+                self.assertEqual(meta(self.db,"source_status"),"telegram_conflict")
     def test_price_never_substituted(self):
         from intelligence.web import page
         self.assertIn("Финансовая оценка недоступна",page({}))

@@ -8,6 +8,7 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -56,8 +57,17 @@ def refresh(db,force=False):
         ))
     db.commit()
 
+def telegram_config():
+    """Use only the system-provided token of this isolated Bot_TK instance."""
+    token=os.environ.get("BOT_TOKEN","").strip()
+    channel=os.environ.get("INTELLIGENCE_SOURCE_CHANNEL","").strip()
+    publishing=os.environ.get("BOT_TOKEN_PROGNOZ","").strip()
+    if token and publishing and token==publishing:
+        return "",channel,"telegram_shared_token"
+    return token,channel,"telegram_waiting" if token and channel else "waiting_for_source"
+
 def poll(db,token,channel):
-    """Dedicated bot token; only getUpdates. Never send or edit any message."""
+    """Read only getUpdates. Never send or edit any message."""
     offset=meta(db,"telegram_offset",0)
     params=urllib.parse.urlencode(dict(offset=offset,timeout=20,allowed_updates=json.dumps(["channel_post","edited_channel_post"])))
     url="https://api.telegram.org/bot"+token+"/getUpdates?"+params
@@ -65,6 +75,7 @@ def poll(db,token,channel):
         answer=json.load(f)
     if not answer.get("ok"): raise RuntimeError("source_error")
     changed=0
+    received=False
     for update in answer["result"]:
         msg=update.get("channel_post") or update.get("edited_channel_post") or {}
         chat=msg.get("chat",{})
@@ -72,6 +83,7 @@ def poll(db,token,channel):
             text=msg.get("text") or msg.get("caption") or ""
             try:
                 row=parse_channel(text,msg.get("date"))
+                received=True
                 status=ingest(db,row,source="telegram")
                 changed+=status=="ok"
                 if status=="ok": live_event(db,position(row["number"],row["stamp"])[0],POSITIONS)
@@ -79,24 +91,24 @@ def poll(db,token,channel):
                 if "#N" in text: review(db,"pending_or_invalid",dict(message_id=msg.get("message_id"),text=text))
         put(db,"telegram_offset",max(offset,update["update_id"]+1))
         offset=max(offset,update["update_id"]+1)
-    put(db,"source_status","telegram_connected")
+    if received: put(db,"telegram_last_valid",int(time.time()))
+    last=meta(db,"telegram_last_valid",0)
+    put(db,"source_status","telegram_connected" if last and time.time()-last<180 else "telegram_waiting")
     put(db,"heartbeat",int(time.time()))
     db.commit()
     return changed
 
 def worker(path,stop):
     db=connect(path)
-    token=os.environ.get("INTELLIGENCE_SOURCE_BOT_TOKEN","").strip()
-    channel=os.environ.get("INTELLIGENCE_SOURCE_CHANNEL","").strip()
-    # Do not allow obvious reuse of an already configured publishing bot token.
-    if token and token in (os.environ.get("BOT_TOKEN"),os.environ.get("BOT_TOKEN_PROGNOZ")):
-        token=""; put(db,"source_status","dedicated_token_required")
+    token,channel,telegram_state=telegram_config()
+    telegram_blocked=telegram_state=="telegram_shared_token"
+    put(db,"telegram_last_valid",0)
     configured_source=os.environ.get("INTELLIGENCE_SOURCE_SQLITE","").strip()
     source=archive_source(path,configured_source)
     jsonl=os.environ.get("INTELLIGENCE_SOURCE_JSONL","").strip()
     enabled=os.environ.get("INTELLIGENCE_ENABLED","1")=="1"
     if not enabled: put(db,"source_status","disabled")
-    elif not ((token and channel) or source or jsonl): put(db,"source_status","waiting_for_source")
+    else: put(db,"source_status",telegram_state)
     db.commit()
     last_snapshot=0; last_report=0; imported_signature=None
     LOG.info("Laboratory source: archive=%s, telegram=%s", bool(source), bool(token and channel))
@@ -114,19 +126,30 @@ def worker(path,stop):
                     changed+=imported
                     imported_signature=sig
                     LOG.info("Archive import: %d new rounds, %d total",imported,audit(db)["rounds"])
-                last_snapshot=time.time(); put(db,"source_status","sqlite_readonly")
+                last_snapshot=time.time()
+                if not ((token and channel) or telegram_blocked): put(db,"source_status","sqlite_readonly")
             if enabled and jsonl and time.time()-last_snapshot>=60:
                 # The input must be an append-only, trusted finalized event file.
                 with open(jsonl,encoding="utf-8") as f:
                     for line in f:
                         if line.strip():
                             changed+=ingest(db,json.loads(line),source="archive")=="ok"
-                last_snapshot=time.time();put(db,"source_status","jsonl_readonly")
-            if enabled and token and channel: changed+=poll(db,token,channel)
+                last_snapshot=time.time()
+                if not ((token and channel) or telegram_blocked): put(db,"source_status","jsonl_readonly")
+            if enabled and token and channel and not telegram_blocked:
+                try:
+                    changed+=poll(db,token,channel)
+                except urllib.error.HTTPError as e:
+                    # Do not compete for updates with an already-active Telegram process.
+                    if e.code!=409: raise
+                    telegram_blocked=True
+                    put(db,"source_status","telegram_conflict")
+                    LOG.warning("Telegram polling stopped: update conflict (409)")
+
             put(db,"heartbeat",int(time.time())); db.commit()
             if changed or time.time()-last_report>=60:
                 refresh(db); last_report=time.time()
-            if not (enabled and token and channel): stop.wait(10)
+            if not (enabled and token and channel) or telegram_blocked: stop.wait(10)
         except Exception as e:
             db.rollback()
             # Do not log request URLs/tokens or personal message bodies.

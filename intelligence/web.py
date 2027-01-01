@@ -32,7 +32,10 @@ def pct(x,n):return f"{100*x/n:.1f}%" if n else "—"
 def page(r):
     a=r.get("data",{}); research=r.get("research",{}); baseline=r.get("baseline",[])
     n=a.get("rounds",0)
-    health={"waiting_for_source":"Ожидает подключения источника","telegram_connected":"Telegram подключён",
+    health={"waiting_for_source":"Ожидает подключения источника","telegram_connected":"Telegram: поступают результаты",
+            "telegram_waiting":"Telegram: ожидает подтверждённых раздач",
+            "telegram_conflict":"Telegram: конфликт 409, сбор остановлен до перезапуска",
+            "telegram_shared_token":"Telegram: совпадает с токеном публикации",
             "sqlite_readonly":"Импорт SQLite","jsonl_readonly":"Импорт JSONL","disabled":"Отключена"}.get(r.get("source"),"Проверить источник")
     def table(headers,lines):
         return "<table><thead><tr>"+"".join("<th>"+esc(x)+"</th>" for x in headers)+"</tr></thead><tbody>"+"".join("<tr>"+"".join("<td>"+esc(x)+"</td>" for x in line)+"</tr>" for line in lines)+"</tbody></table>"
