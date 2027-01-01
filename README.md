@@ -21,7 +21,7 @@ requirements.txt: Flask и waitress; если они недоступны, ра�
 - `INTELLIGENCE_SOURCE_CHANNEL` — ID либо @username именно канала результатов.
   Только getUpdates для channel_post, edited_channel_post; нет sendMessage и ставок.
   Доставку реальных сообщений данным ботом нужно проверить на хостинге.
-- Альтернатива: `INTELLIGENCE_SOURCE_SQLITE` — путь к доступной только на чтение
+- Если в постоянном каталоге /app/data есть файл baccarat_rounds_archive_20261230.sqlite3, он автоматически импортируется только на чтение без настройки переменной. Альтернатива: `INTELLIGENCE_SOURCE_SQLITE` — путь к доступной только на чтение
   базе с таблицей games (архив). `INTELLIGENCE_SOURCE_JSONL` — архив финальных событий
   с number, stamp, uid, player, banker. Эти импорты не считаются независимой живой проверкой.
 - `INTELLIGENCE_ENABLED=0` — отключить сбор (панель сохраняется).

@@ -20,6 +20,12 @@ LOG=logging.getLogger("intelligence")
 DATA=Path(os.environ.get("INTELLIGENCE_DATA_DIR","/app/data/intelligence"))
 DB=DATA/"intelligence.sqlite3"
 POSITIONS=os.environ.get("INTELLIGENCE_POSITION_ORDER_VERIFIED","0")=="1"
+ARCHIVE_NAME="baccarat_rounds_archive_20261230.sqlite3"
+
+def archive_source(path,configured=""):
+    if configured.strip(): return Path(configured.strip())
+    candidate=Path(path).parent.parent/ARCHIVE_NAME
+    return candidate if candidate.is_file() else None
 
 def refresh(db,force=False):
     history=rows(db); a=audit(db)
@@ -85,18 +91,29 @@ def worker(path,stop):
     # Do not allow obvious reuse of an already configured publishing bot token.
     if token and token in (os.environ.get("BOT_TOKEN"),os.environ.get("BOT_TOKEN_PROGNOZ")):
         token=""; put(db,"source_status","dedicated_token_required")
-    source=os.environ.get("INTELLIGENCE_SOURCE_SQLITE","").strip()
+    configured_source=os.environ.get("INTELLIGENCE_SOURCE_SQLITE","").strip()
+    source=archive_source(path,configured_source)
     jsonl=os.environ.get("INTELLIGENCE_SOURCE_JSONL","").strip()
     enabled=os.environ.get("INTELLIGENCE_ENABLED","1")=="1"
     if not enabled: put(db,"source_status","disabled")
     elif not ((token and channel) or source or jsonl): put(db,"source_status","waiting_for_source")
     db.commit()
-    last_snapshot=0; last_report=0
+    last_snapshot=0; last_report=0; imported_signature=None
+    LOG.info("Laboratory source: archive=%s, telegram=%s", bool(source), bool(token and channel))
     while not stop.is_set():
         changed=0
         try:
+            source=archive_source(path,configured_source)
             if enabled and source and time.time()-last_snapshot>=60:
-                changed+=import_sqlite(db,source)
+                st=source.stat()
+                wal=Path(str(source)+"-wal")
+                ws=wal.stat() if wal.exists() else None
+                sig=(str(source),st.st_size,st.st_mtime_ns,ws.st_size if ws else 0,ws.st_mtime_ns if ws else 0)
+                if imported_signature!=sig:
+                    imported=import_sqlite(db,source)
+                    changed+=imported
+                    imported_signature=sig
+                    LOG.info("Archive import: %d new rounds, %d total",imported,audit(db)["rounds"])
                 last_snapshot=time.time(); put(db,"source_status","sqlite_readonly")
             if enabled and jsonl and time.time()-last_snapshot>=60:
                 # The input must be an append-only, trusted finalized event file.
